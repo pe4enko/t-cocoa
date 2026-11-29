@@ -1,5 +1,6 @@
 import { DateTime } from "luxon";
 import dotenv from "dotenv";
+import { resolve } from "node:path";
 
 import {
   isLegacyGenericCocoaSymbol,
@@ -10,6 +11,7 @@ dotenv.config();
 
 const MOSCOW_TIME_ZONE = "Europe/Moscow";
 const DEFAULT_TBANK_CA_CERT_PATH = "certs/TINKOFFBANK-ROOTCA.pem";
+const DEFAULT_MOEX_CA_CERT_PATH = resolve(__dirname, "..", "certs", "russian_trusted_root_ca.crt");
 
 export interface SignalThresholds {
   neutralSpreadRub: number;
@@ -70,6 +72,7 @@ export interface AppConfig {
   lookbackBars: number;
   tradingViewSessionId?: string;
   moexIssBaseUrl: string;
+  moexCaCertPath?: string;
   allowedChatIds: Set<number> | null;
   adminUserIds: Set<number>;
   statisticsFilePath: string;
@@ -301,6 +304,7 @@ export const config: AppConfig = {
   lookbackBars: getNumber("TV_LOOKBACK_BARS", 3000),
   tradingViewSessionId: getOptionalString("TV_SESSION_ID"),
   moexIssBaseUrl: getOptionalString("MOEX_ISS_BASE_URL") ?? "https://iss.moex.com",
+  moexCaCertPath: getOptionalString("MOEX_CA_CERT_PATH") ?? DEFAULT_MOEX_CA_CERT_PATH,
   allowedChatIds: getAllowedChatIds(),
   adminUserIds: getAdminUserIds(),
   statisticsFilePath: getOptionalString("BOT_STATISTICS_FILE_PATH") ?? "data/usage-statistics.json",

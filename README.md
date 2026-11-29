@@ -168,6 +168,8 @@ pnpm start
 
 - `BOT_TOKEN` — токен Telegram-бота
 - `RU_COCOA_ASSET_CODE` — код базового актива MOEX для автопоиска контрактов
+- `MOEX_ISS_BASE_URL` — базовый URL MOEX ISS, по умолчанию `https://iss.moex.com`
+- `MOEX_CA_CERT_PATH` — путь к PEM-файлу CA для MOEX; при пустом значении используется встроенный `certs/russian_trusted_root_ca.crt`, относительный путь считается от рабочей директории процесса (`/app` в Docker)
 - `TV_USDRUBF_SYMBOL` — fallback-символ курса доллара в TradingView для обычного режима
 - `TV_WORLD_COCOA_SYMBOL` — необязательный ручной override зарубежного тикера в TradingView
 - `TV_WORLD_COCOA_CONTINUOUS_SYMBOL` — continuous fallback-символ зарубежного какао, по умолчанию `ICEUS:CC1!`
@@ -278,6 +280,39 @@ chmod +x update-ghcr.sh
 PRUNE_OLD_IMAGES=true ./update-ghcr.sh
 ```
 
+## Ошибка сертификата MOEX ISS
+
+Если расчет завершается сообщением `Не удалось получить данные MOEX ISS с
+iss.moex.com` и причиной `self-signed certificate in certificate chain`, Node.js
+не доверяет CA в цепочке сервера. MOEX ISS использует сертификат НУЦ Минцифры;
+см. [инструкцию Биржи](https://www.moex.com/kak-sohranit-dostup-k-servisam-birzhi).
+
+Корневой `Russian Trusted Root CA` уже включен в проект и Docker-образ. Бот
+подключает его только для MOEX, сохраняя стандартные CA, проверку цепочки и имени
+сервера. Установка сертификата на хосте не требуется. `TBANK_CA_CERT_PATH` и
+`TBANK_TLS_VERIFY_ENABLED` управляют только T-Bank и на MOEX не влияют.
+
+Обновите исходники и пересоберите контейнер:
+
+```bash
+git pull
+docker compose up -d --build --force-recreate
+```
+
+Если используете GHCR, после публикации обновленного образа:
+
+```bash
+docker compose -f compose.ghcr.yaml pull
+docker compose -f compose.ghcr.yaml up -d --force-recreate
+```
+
+При локальном запуске выполните `pnpm build` и перезапустите процесс. Для
+нестандартного CA или корпоративного прокси задайте `MOEX_CA_CERT_PATH` в `.env`
+и перезапустите бот. В Docker файл по указанному пути должен быть внутри
+контейнера; внешний файл подключите отдельным read-only volume. Пустое значение
+оставляет встроенный CA. Источник и отпечаток сертификата описаны в
+[certs/README.md](certs/README.md).
+
 ## Важные замечания
 
 - если `LIVE_QUOTES_ENABLED=true` и задан `TBANK_API_TOKEN`, локальное какао и `USDRUBF` берутся через `T-Bank Invest API`
@@ -286,7 +321,7 @@ PRUNE_OLD_IMAGES=true ./update-ghcr.sh
 - для `USDRUBF` в live-режиме бот берет прямой `last price` из `T-Bank`
 - если `TBANK_API_TOKEN` не задан или `T-Bank Invest API` не ответил, бот автоматически возвращается к старым источникам
 - сертификат [TINKOFFBANK-ROOTCA.pem](/Users/ma.martynov/work/t-cocoa/certs/TINKOFFBANK-ROOTCA.pem) — это публичный self-signed root CA, его можно хранить в репозитории; секретом он не является
-- если в проде возникает TLS-ошибка вроде `self-signed certificate in certificate chain`, сначала обновите образ до версии, где сертификат уже встроен; если этого недостаточно, можно указать другой `TBANK_CA_CERT_PATH`; как временный обход можно использовать `TBANK_TLS_VERIFY_ENABLED=false`
+- если TLS-ошибка возникает при запросе к T-Bank, сначала обновите образ до версии со встроенным сертификатом; если этого недостаточно, можно указать другой `TBANK_CA_CERT_PATH`; как временный обход можно использовать `TBANK_TLS_VERIFY_ENABLED=false`
 - через `LIVE_QUOTES_ENABLED=false` можно полностью отключить live-режим
 - контракт выбирается автоматически как ближайший неистекший по `LASTTRADEDATE`
 - если указать тикер вручную, например `/cocoa CCM6`, бот использует именно его

@@ -1,3 +1,7 @@
+import { X509Certificate } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { request as httpsRequest } from "node:https";
+import { getCACertificates, rootCertificates } from "node:tls";
 import { DateTime } from "luxon";
 
 import type { AppConfig } from "../config";
@@ -21,6 +25,8 @@ interface MoexContractDescriptor {
 }
 
 export class MoexIssService {
+  private customCaPromise?: Promise<string>;
+
   constructor(private readonly config: AppConfig) {}
 
   async resolveLocalCocoaContract(symbolOverride?: string): Promise<QuoteSnapshot> {
@@ -68,12 +74,7 @@ export class MoexIssService {
     );
     url.searchParams.set("limit", "1000");
 
-    const response = await this.fetchMoex(url);
-    if (!response.ok) {
-      throw new Error(`MOEX ISS request failed with status ${response.status}.`);
-    }
-
-    const payload = (await response.json()) as MoexFuturesResponse;
+    const payload = await this.fetchMoex(url);
     const rows = this.getRows(payload.securities);
     const now = DateTime.now().setZone(this.config.marketTimeZone);
 
@@ -111,12 +112,7 @@ export class MoexIssService {
       "SECID,SHORTNAME,ASSETCODE,LASTTRADEDATE,LASTDELDATE"
     );
 
-    const response = await this.fetchMoex(url);
-    if (!response.ok) {
-      throw new Error(`MOEX ISS request failed with status ${response.status}.`);
-    }
-
-    const payload = (await response.json()) as MoexFuturesResponse;
+    const payload = await this.fetchMoex(url);
     const row = this.getFirstRow(payload.securities, normalizedSymbol);
     const contract = this.toContractDescriptor(row);
 
@@ -246,12 +242,7 @@ export class MoexIssService {
       "SECID,LAST,MARKETPRICE,SETTLEPRICE,UPDATETIME,SYSTIME,TRADEDATE,TRADE_SESSION_DATE"
     );
 
-    const response = await this.fetchMoex(url);
-    if (!response.ok) {
-      throw new Error(`MOEX ISS request failed with status ${response.status}.`);
-    }
-
-    const payload = (await response.json()) as MoexFuturesResponse;
+    const payload = await this.fetchMoex(url);
     const securityRow = this.getFirstRow(payload.securities, normalizedSymbol);
     const marketRow = this.getFirstRow(payload.marketdata, normalizedSymbol);
     const displaySymbol = this.getString(securityRow, "SHORTNAME") ?? normalizedSymbol;
@@ -274,14 +265,82 @@ export class MoexIssService {
     };
   }
 
-  private async fetchMoex(url: URL): Promise<Response> {
+  private async fetchMoex(url: URL): Promise<MoexFuturesResponse> {
     try {
-      return await fetch(url);
+      if (url.protocol === "https:" && this.config.moexCaCertPath) {
+        const ca = await this.getCustomCa(this.config.moexCaCertPath);
+        return await this.fetchWithCustomCa(url, ca);
+      }
+
+      const response = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+      if (!response.ok) {
+        throw new Error(`MOEX ISS request failed with status ${response.status}.`);
+      }
+
+      return (await response.json()) as MoexFuturesResponse;
     } catch (error) {
       throw new Error(
-        `Не удалось получить данные MOEX ISS с ${url.host}. ${this.describeFetchError(error)}.`
+        `Не удалось получить данные MOEX ISS с ${url.host}. ${this.describeFetchError(error)}. При ошибке цепочки сертификатов обновите приложение со встроенным CA или укажите MOEX_CA_CERT_PATH.`,
+        { cause: error }
       );
     }
+  }
+
+  private async getCustomCa(configuredPath: string): Promise<string> {
+    if (!this.customCaPromise) {
+      this.customCaPromise = readFile(configuredPath, "utf8")
+        .then((pem) => {
+          if (!new X509Certificate(pem).ca) {
+            throw new Error("The certificate is not a CA certificate.");
+          }
+          return pem;
+        })
+        .catch((error: unknown) => {
+          this.customCaPromise = undefined;
+          throw new Error(`Не удалось загрузить CA-сертификат MOEX из ${configuredPath}`, {
+            cause: error
+          });
+        });
+    }
+
+    return this.customCaPromise;
+  }
+
+  private fetchWithCustomCa(url: URL, customCa: string): Promise<MoexFuturesResponse> {
+    // Node 20 does not expose getCACertificates; keep its bundled public roots.
+    const defaultCa = typeof getCACertificates === "function"
+      ? getCACertificates("default")
+      : rootCertificates;
+
+    return new Promise((resolvePromise, rejectPromise) => {
+      const req = httpsRequest(url, {
+        headers: { Accept: "application/json" },
+        ca: [...defaultCa, customCa],
+        rejectUnauthorized: true,
+        signal: AbortSignal.timeout(15_000)
+      }, (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => { body += chunk; });
+        res.on("error", rejectPromise);
+        res.on("end", () => {
+          const status = res.statusCode ?? 0;
+          if (status < 200 || status >= 300) {
+            rejectPromise(new Error(`MOEX ISS request failed with status ${status}.`));
+            return;
+          }
+
+          try {
+            resolvePromise(JSON.parse(body) as MoexFuturesResponse);
+          } catch (error) {
+            rejectPromise(error);
+          }
+        });
+      });
+
+      req.on("error", rejectPromise);
+      req.end();
+    });
   }
 
   private describeFetchError(error: unknown): string {
